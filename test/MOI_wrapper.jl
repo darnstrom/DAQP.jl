@@ -151,6 +151,60 @@ function test_NumberOfVariables()
     return
 end
 
+"""
+    test_exitflags_have_MOI_status()
+
+Every exit flag from DAQPBase must map to an MOI status, since a missing one
+gives a `KeyError` when the status is queried. The exception is
+`Constrained_Point`, which is only returned for hierarchical QPs.
+"""
+function test_exitflags_have_MOI_status()
+    for (flag, status) in DAQP.flag2status
+        status == :Constrained_Point && continue
+        @test haskey(DAQP.DAQPtoMOITerminationStatus, flag)
+        @test haskey(DAQP.DAQPtoMOIPrimalStatus, flag)
+        @test haskey(DAQP.DAQPtoMOIDualStatus, flag)
+    end
+    return
+end
+
+"""
+    test_time_limit_with_incumbent()
+
+When branch and bound is stopped by a time limit after an integer-feasible
+solution has been found, that solution is returned without proof of optimality.
+"""
+function test_time_limit_with_incumbent()
+    n = 60
+    L = [sin(i * j + i^2) for i in 1:n, j in 1:n]
+    H = L' * L
+    for i in 1:n
+        H[i, i] += 0.1
+    end
+    f = -H * [0.5 + 0.1 * cos(3i) for i in 1:n] # fractional relaxation
+
+    model = MOI.instantiate(DAQP.Optimizer; with_cache_type = Float64)
+    MOI.set(model, MOI.TimeLimitSec(), 0.5)
+    x = MOI.add_variables(model, n)
+    MOI.add_constraint.(model, x, MOI.ZeroOne())
+    MOI.set(model, MOI.ObjectiveSense(), MOI.MIN_SENSE)
+    obj = MOI.ScalarQuadraticFunction(
+        [MOI.ScalarQuadraticTerm(H[i, j], x[i], x[j]) for i in 1:n for j in i:n],
+        MOI.ScalarAffineTerm.(f, x),
+        0.0,
+    )
+    MOI.set(model, MOI.ObjectiveFunction{typeof(obj)}(), obj)
+    MOI.optimize!(model)
+
+    @test MOI.get(model, MOI.RawStatusString()) == "Feasible"
+    @test MOI.get(model, MOI.TerminationStatus()) == MOI.OTHER_LIMIT
+    @test MOI.get(model, MOI.PrimalStatus()) == MOI.FEASIBLE_POINT
+    @test MOI.get(model, MOI.DualStatus()) == MOI.UNKNOWN_RESULT_STATUS
+    xval = MOI.get.(model, MOI.VariablePrimal(), x)
+    @test all(min.(abs.(xval), abs.(xval .- 1)) .< 1e-5)
+    return
+end
+
 end # module TestMOIDAQP 
 
 # This line at tne end of the file runs all the tests!
